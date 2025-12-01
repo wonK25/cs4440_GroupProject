@@ -4,6 +4,7 @@ import matplotlib.pyplot as plt
 import os
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_squared_error, r2_score
+from sklearn.preprocessing import MinMaxScaler
 
 def main():
     # ---------------------------------------------------------
@@ -33,22 +34,21 @@ def main():
     # ---------------------------------------------------------
     print("Preprocessing data...")
 
+    # Standardize Park Names (Remove spaces to match visitors data)
+    weather['park'] = weather['park'].str.replace(' ', '')
+    trends['park'] = trends['park'].str.replace(' ', '')
+
     trends['date'] = pd.to_datetime(trends['date'])
     visitors['date'] = pd.to_datetime(visitors['date'])
     weather['date'] = pd.to_datetime(weather['date'])
 
     # Merge datasets
-    # Changed to 'left' merge to ensure we don't lose rows (parks/dates) 
-    # just because weather or trends data is missing for that specific entry.
-    df = pd.merge(visitors, weather, on=['park', 'date'], how='left')
-    df = pd.merge(df, trends, on=['park', 'date'], how='left')
+    df = pd.merge(visitors, weather, on=['park', 'date'], how='inner')
+    df = pd.merge(df, trends, on=['park', 'date'], how='inner')
     
-    # Handle missing values (NaNs) resulting from the left merge
-    # Fill NaNs with the mean of each column to prevent errors during model training
+    # Handle missing values
     df = df.fillna(df.mean(numeric_only=True))
     
-    # If there are still NaNs (e.g., if a whole column was empty), fill with 0
-    df = df.fillna(0)
     # Feature Engineering
     df['year'] = df['date'].dt.year
     df['month'] = df['date'].dt.month
@@ -68,27 +68,33 @@ def main():
     target = 'visitors'
     features = [col for col in df_encoded.columns if col not in ['visitors', 'date', 'year']]
 
-    X_train = train_data[features]
-    y_train = train_data[target]
+    # Min-Max Normalization
+    print("Applying Min-Max Normalization...")
+    scaler = MinMaxScaler()
 
+    X_train = train_data[features]
+    X_train_scaled = scaler.fit_transform(X_train)
+    
     X_test = test_data[features]
+    X_test_scaled = scaler.transform(X_test)
+
+    y_train = train_data[target]
     y_test = test_data[target]
 
     # ---------------------------------------------------------
     # 4. Model Training
     # ---------------------------------------------------------
-    # Initialize the Random Forest Regressor
-    # n_jobs=-1 : Uses all available CPU cores to speed up training (Parallel processing)
-    # verbose=2 : Prints log messages so you can see the training progress
+    # Initialize Random Forest Regressor
     model = RandomForestRegressor(n_estimators=100, random_state=42, n_jobs=-1, verbose=2)
 
-    # Fit the model to the training data
-    model.fit(X_train, y_train)
+    # Train with scaled data
+    model.fit(X_train_scaled, y_train)
 
     # ---------------------------------------------------------
-    # 5. Prediction & Evaluation (Detailed by Park)
+    # 5. Prediction & Evaluation
     # ---------------------------------------------------------
-    predictions = model.predict(X_test)
+    # Predict with scaled data
+    predictions = model.predict(X_test_scaled)
 
     # Overall Performance
     rmse_total = np.sqrt(mean_squared_error(y_test, predictions))
@@ -100,15 +106,13 @@ def main():
     print(f"Total R2 Score: {r2_total:.2f}")
     print("=" * 50)
 
-    # *** NEW: Calculate Performance Per Park ***
+    # Performance Per Park
     print("\n[Performance by Park]")
 
-    # Recover Park Names for Evaluation
     test_analysis = test_data.copy()
     test_analysis['Predicted'] = predictions
     test_analysis['Actual'] = y_test
-    # We need to map back the park names from the original dataframe
-    # Using the index to match rows
+    # Recover Park Names
     test_analysis['park_name'] = df.loc[test_analysis.index, 'park']
 
     park_list = test_analysis['park_name'].unique()
@@ -135,18 +139,26 @@ def main():
     # ---------------------------------------------------------
     plt.figure(figsize=(14, 8))
 
-    for park in park_list:
+    
+    # This ensures consistent colors (Blue, Orange, Green, Red, Purple...)
+    colors = plt.cm.tab10.colors
+
+    for i, park in enumerate(park_list):
         subset = test_analysis[test_analysis['park_name'] == park].sort_values('date')
-        # Retrieve date from original df
         dates = df.loc[subset.index, 'date']
 
-        plt.plot(dates, subset['Actual'], label=f'{park} (Actual)', linestyle='-', marker='o', alpha=0.7)
-        plt.plot(dates, subset['Predicted'], label=f'{park} (Predicted)', linestyle='--', marker='x')
+        # Cycle through standard colors using modulo operator
+        color = colors[i % len(colors)]
+
+        plt.plot(dates, subset['Actual'], label=f'{park} (Actual)', 
+                 color=color, linestyle='-', marker='o', alpha=0.6)
+        plt.plot(dates, subset['Predicted'], label=f'{park} (Predicted)', 
+                 color=color, linestyle='--', marker='x')
 
     plt.title('2024 Visitor Forecast by Park: Actual vs Predicted')
     plt.xlabel('Date')
     plt.ylabel('Number of Visitors')
-    plt.legend()
+    plt.legend(bbox_to_anchor=(1.05, 1), loc='upper left')
     plt.grid(True, alpha=0.3)
     plt.tight_layout()
 
